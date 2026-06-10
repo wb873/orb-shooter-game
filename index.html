@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Orb Shooter</title>
+<style>
+  html, body {
+    margin: 0;
+    height: 100%;
+    background: #0b0e1a;
+    color: #e6e9f0;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    overflow: hidden;
+  }
+  #wrap {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+  }
+  canvas {
+    background: radial-gradient(circle at 50% 40%, #161a2e, #0b0e1a);
+    border: 1px solid #2a3050;
+    border-radius: 8px;
+    box-shadow: 0 0 40px rgba(80, 120, 255, 0.15);
+    cursor: crosshair;
+    display: block;
+  }
+  #hud {
+    margin-bottom: 10px;
+    display: flex;
+    gap: 28px;
+    font-size: 15px;
+    letter-spacing: 0.5px;
+  }
+  #hud span { color: #8fa0ff; }
+  #overlay {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    background: rgba(8, 10, 22, 0.82);
+    text-align: center;
+    gap: 14px;
+  }
+  #overlay h1 { margin: 0; font-size: 42px; letter-spacing: 2px; }
+  #overlay p { margin: 0; color: #aab2d5; max-width: 420px; line-height: 1.5; }
+  button {
+    margin-top: 8px;
+    padding: 12px 28px;
+    font-size: 16px;
+    color: #0b0e1a;
+    background: #8fa0ff;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  button:hover { background: #aab8ff; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div id="hud">
+    <div>Score <span id="score">0</span></div>
+    <div>Health <span id="health">100</span></div>
+    <div>Wave <span id="wave">1</span></div>
+  </div>
+  <div style="position: relative;">
+    <canvas id="game" width="900" height="600"></canvas>
+    <div id="overlay">
+      <h1>ORB SHOOTER</h1>
+      <p>Move with <b>WASD</b> or <b>arrow keys</b>. Aim with the mouse and <b>click</b> (or hold) to shoot. Destroy the orbs before they reach you — each hit on you costs health. Survive and rack up your score!</p>
+      <button id="startBtn">Start Game</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+const scoreEl = document.getElementById('score');
+const healthEl = document.getElementById('health');
+const waveEl = document.getElementById('wave');
+const overlay = document.getElementById('overlay');
+const startBtn = document.getElementById('startBtn');
+
+let state = {};
+
+function resetState() {
+  state = {
+    player: { x: W / 2, y: H / 2, r: 16, speed: 4.2 },
+    bullets: [],
+    orbs: [],
+    keys: {},
+    mouse: { x: W / 2, y: 0, down: false },
+    score: 0,
+    health: 100,
+    wave: 1,
+    spawnTimer: 0,
+    spawnInterval: 70,    // frames between spawns
+    fireTimer: 0,
+    fireCooldown: 9,      // frames between shots
+    waveTimer: 0,
+    running: false,
+    over: false,
+  };
+}
+
+// ---- Input ----
+window.addEventListener('keydown', e => {
+  state.keys[e.key.toLowerCase()] = true;
+  if (['arrowup','arrowdown','arrowleft','arrowright',' '].includes(e.key.toLowerCase())) e.preventDefault();
+});
+window.addEventListener('keyup', e => { state.keys[e.key.toLowerCase()] = false; });
+
+canvas.addEventListener('mousemove', e => {
+  const rect = canvas.getBoundingClientRect();
+  state.mouse.x = (e.clientX - rect.left) * (W / rect.width);
+  state.mouse.y = (e.clientY - rect.top) * (H / rect.height);
+});
+canvas.addEventListener('mousedown', () => { state.mouse.down = true; });
+window.addEventListener('mouseup', () => { state.mouse.down = false; });
+
+// ---- Helpers ----
+function dist(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
+
+function spawnOrb() {
+  const wave = state.wave;
+  // spawn just off a random edge
+  const edge = Math.floor(Math.random() * 4);
+  let x, y;
+  if (edge === 0) { x = Math.random() * W; y = -20; }
+  else if (edge === 1) { x = W + 20; y = Math.random() * H; }
+  else if (edge === 2) { x = Math.random() * W; y = H + 20; }
+  else { x = -20; y = Math.random() * H; }
+
+  const r = 12 + Math.random() * 14;
+  state.orbs.push({
+    x, y, r,
+    speed: 0.8 + Math.random() * 0.6 + wave * 0.12,
+    hp: Math.ceil(r / 10),
+    hue: 200 + Math.random() * 140,
+  });
+}
+
+function fireBullet() {
+  const p = state.player;
+  const ang = Math.atan2(state.mouse.y - p.y, state.mouse.x - p.x);
+  const sp = 9;
+  state.bullets.push({
+    x: p.x + Math.cos(ang) * p.r,
+    y: p.y + Math.sin(ang) * p.r,
+    vx: Math.cos(ang) * sp,
+    vy: Math.sin(ang) * sp,
+    r: 4,
+  });
+}
+
+// ---- Update ----
+function update() {
+  const p = state.player;
+  const k = state.keys;
+
+  let dx = 0, dy = 0;
+  if (k['w'] || k['arrowup']) dy -= 1;
+  if (k['s'] || k['arrowdown']) dy += 1;
+  if (k['a'] || k['arrowleft']) dx -= 1;
+  if (k['d'] || k['arrowright']) dx += 1;
+  if (dx || dy) {
+    const len = Math.hypot(dx, dy);
+    p.x += (dx / len) * p.speed;
+    p.y += (dy / len) * p.speed;
+  }
+  p.x = Math.max(p.r, Math.min(W - p.r, p.x));
+  p.y = Math.max(p.r, Math.min(H - p.r, p.y));
+
+  // shooting
+  state.fireTimer--;
+  if (state.mouse.down && state.fireTimer <= 0) {
+    fireBullet();
+    state.fireTimer = state.fireCooldown;
+  }
+
+  // bullets
+  for (const b of state.bullets) { b.x += b.vx; b.y += b.vy; }
+  state.bullets = state.bullets.filter(b =>
+    b.x > -10 && b.x < W + 10 && b.y > -10 && b.y < H + 10);
+
+  // spawning
+  state.spawnTimer--;
+  if (state.spawnTimer <= 0) {
+    spawnOrb();
+    state.spawnTimer = state.spawnInterval;
+  }
+
+  // wave ramps up over time
+  state.waveTimer++;
+  if (state.waveTimer >= 900) {
+    state.waveTimer = 0;
+    state.wave++;
+    state.spawnInterval = Math.max(22, state.spawnInterval - 6);
+  }
+
+  // orbs home toward player
+  for (const o of state.orbs) {
+    const ang = Math.atan2(p.y - o.y, p.x - o.x);
+    o.x += Math.cos(ang) * o.speed;
+    o.y += Math.sin(ang) * o.speed;
+  }
+
+  // bullet vs orb collisions
+  for (const o of state.orbs) {
+    for (const b of state.bullets) {
+      if (!b.dead && dist(o.x, o.y, b.x, b.y) < o.r + b.r) {
+        b.dead = true;
+        o.hp--;
+        if (o.hp <= 0) {
+          o.dead = true;
+          state.score += 10;
+        }
+      }
+    }
+  }
+  state.bullets = state.bullets.filter(b => !b.dead);
+
+  // orb vs player collisions
+  for (const o of state.orbs) {
+    if (!o.dead && dist(o.x, o.y, p.x, p.y) < o.r + p.r) {
+      o.dead = true;
+      state.health -= Math.ceil(o.r);
+      if (state.health <= 0) {
+        state.health = 0;
+        gameOver();
+      }
+    }
+  }
+  state.orbs = state.orbs.filter(o => !o.dead);
+
+  scoreEl.textContent = state.score;
+  healthEl.textContent = state.health;
+  waveEl.textContent = state.wave;
+}
+
+// ---- Draw ----
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  const p = state.player;
+
+  // orbs
+  for (const o of state.orbs) {
+    const grad = ctx.createRadialGradient(o.x, o.y, 1, o.x, o.y, o.r);
+    grad.addColorStop(0, `hsl(${o.hue}, 90%, 75%)`);
+    grad.addColorStop(1, `hsl(${o.hue}, 80%, 40%)`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(o.x, o.y, o.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // bullets
+  ctx.fillStyle = '#ffe27a';
+  for (const b of state.bullets) {
+    ctx.beginPath();
+    ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // aim line
+  ctx.strokeStyle = 'rgba(143, 160, 255, 0.25)';
+  ctx.beginPath();
+  ctx.moveTo(p.x, p.y);
+  ctx.lineTo(state.mouse.x, state.mouse.y);
+  ctx.stroke();
+
+  // player (with a turret pointing at mouse)
+  const ang = Math.atan2(state.mouse.y - p.y, state.mouse.x - p.x);
+  ctx.save();
+  ctx.translate(p.x, p.y);
+  ctx.rotate(ang);
+  ctx.fillStyle = '#8fa0ff';
+  ctx.fillRect(0, -4, p.r + 10, 8);   // barrel
+  ctx.restore();
+
+  const pg = ctx.createRadialGradient(p.x, p.y, 2, p.x, p.y, p.r);
+  pg.addColorStop(0, '#dfe6ff');
+  pg.addColorStop(1, '#5a6cff');
+  ctx.fillStyle = pg;
+  ctx.beginPath();
+  ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// ---- Loop ----
+function loop() {
+  if (!state.running) return;
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function startGame() {
+  resetState();
+  state.running = true;
+  overlay.classList.add('hidden');
+  loop();
+}
+
+function gameOver() {
+  state.running = false;
+  state.over = true;
+  overlay.querySelector('h1').textContent = 'GAME OVER';
+  overlay.querySelector('p').innerHTML =
+    `You scored <b>${state.score}</b> and reached wave <b>${state.wave}</b>.<br>Think you can do better?`;
+  startBtn.textContent = 'Play Again';
+  overlay.classList.remove('hidden');
+}
+
+startBtn.addEventListener('click', startGame);
+resetState();
+draw();
+</script>
+</body>
+</html>
